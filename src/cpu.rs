@@ -1,9 +1,14 @@
 use crate::display::Display;
-use crate::memory::Memory;
+use crate::memory::{Memory, large_font_address};
 
 const PROGRAM_START: u16 = 0x200;
-const DISPLAY_WIDTH: u32 = 64;
-const DISPLAY_HEIGHT: u32 = 32;
+const LOW_RESOLUTION: (u32, u32) = (64, 32);
+const HIGH_RESOLUTION: (u32, u32) = (128, 64);
+
+pub enum StepResult {
+    Continue,
+    Exit,
+}
 
 pub struct Cpu {
     registers: [u8; 16],
@@ -14,6 +19,7 @@ pub struct Cpu {
     stack: [u16; 16],
     delay_timer: u8,
     sound_timer: u8,
+    rpl_flags: [u8; 8],
     random_state: u32,
 }
 
@@ -28,20 +34,9 @@ impl Cpu {
             stack: [0; 16],
             delay_timer: 0,
             sound_timer: 0,
+            rpl_flags: [0; 8],
             random_state: 0x1234_5678,
         }
-    }
-
-    pub fn clear(&mut self, display: &mut Display) {
-        self.registers = [0; 16];
-        self.memory.clear();
-        self.index = 0;
-        self.program_counter = PROGRAM_START;
-        self.stack_pointer = 0;
-        self.stack = [0; 16];
-        self.delay_timer = 0;
-        self.sound_timer = 0;
-        display.clear();
     }
 
     pub fn load_rom(&mut self, rom: &[u8]) {
@@ -53,7 +48,7 @@ impl Cpu {
         self.sound_timer = self.sound_timer.saturating_sub(1);
     }
 
-    pub fn step(&mut self, display: &mut Display, pressed_keys: u16) {
+    pub fn step(&mut self, display: &mut Display, pressed_keys: u16) -> StepResult {
         let opcode = self.fetch();
         let nnn = opcode & 0x0fff;
         let n = (opcode & 0x000f) as u32;
@@ -62,11 +57,7 @@ impl Cpu {
         let kk = (opcode & 0x00ff) as u8;
 
         match opcode & 0xf000 {
-            0x0000 => match opcode {
-                0x00e0 => display.clear(),
-                0x00ee => self.ret(),
-                _ => {}
-            },
+            0x0000 => return self.execute_0x(opcode, n, display),
             0x1000 => self.program_counter = nnn,
             0x2000 => self.call(nnn),
             0x3000 => self.skip_if(self.registers[x] == kk),
@@ -94,6 +85,24 @@ impl Cpu {
             0xf000 => self.execute_fx(opcode, x, pressed_keys),
             _ => {}
         }
+
+        StepResult::Continue
+    }
+
+    fn execute_0x(&mut self, opcode: u16, rows: u32, display: &mut Display) -> StepResult {
+        match opcode {
+            0x00e0 => display.clear(),
+            0x00ee => self.ret(),
+            0x00fb => display.scroll_right(4),
+            0x00fc => display.scroll_left(4),
+            0x00fd => return StepResult::Exit,
+            0x00fe => display.set_resolution(LOW_RESOLUTION.0, LOW_RESOLUTION.1),
+            0x00ff => display.set_resolution(HIGH_RESOLUTION.0, HIGH_RESOLUTION.1),
+            _ if opcode & 0xfff0 == 0x00c0 => display.scroll_down(rows),
+            _ => {}
+        }
+
+        StepResult::Continue
     }
 
     fn fetch(&mut self) -> u16 {
@@ -162,22 +171,49 @@ impl Cpu {
     fn draw(&mut self, display: &mut Display, x: usize, y: usize, rows: u32) {
         self.registers[0xf] = 0;
 
+        if rows == 0 {
+            self.draw_wide_sprite(display, x, y);
+            return;
+        }
+
         for row in 0..rows {
             let sprite = self.memory.read(self.index.wrapping_add(row as u16));
-            let pixel_y = (self.registers[y] as u32 + row) % DISPLAY_HEIGHT;
+            self.draw_sprite_row(display, x, y, row, sprite as u16, 8);
+        }
+    }
 
-            for bit in 0..8 {
-                if sprite & (0x80 >> bit) == 0 {
-                    continue;
-                }
+    fn draw_wide_sprite(&mut self, display: &mut Display, x: usize, y: usize) {
+        for row in 0..16 {
+            let address = self.index.wrapping_add(row * 2);
+            let sprite = ((self.memory.read(address) as u16) << 8)
+                | self.memory.read(address.wrapping_add(1)) as u16;
+            self.draw_sprite_row(display, x, y, row as u32, sprite, 16);
+        }
+    }
 
-                let pixel_x = (self.registers[x] as u32 + bit) % DISPLAY_WIDTH;
-                let old_pixel = display.get_pix(pixel_x, pixel_y);
-                display.set_pix(pixel_x, pixel_y, !old_pixel);
+    fn draw_sprite_row(
+        &mut self,
+        display: &mut Display,
+        x: usize,
+        y: usize,
+        row: u32,
+        sprite: u16,
+        width: u32,
+    ) {
+        let pixel_y = (self.registers[y] as u32 + row) % display.height();
 
-                if old_pixel {
-                    self.registers[0xf] = 1;
-                }
+        for bit in 0..width {
+            let mask = 1 << (width - 1 - bit);
+            if sprite & mask == 0 {
+                continue;
+            }
+
+            let pixel_x = (self.registers[x] as u32 + bit) % display.width();
+            let old_pixel = display.get_pix(pixel_x, pixel_y);
+            display.set_pix(pixel_x, pixel_y, !old_pixel);
+
+            if old_pixel {
+                self.registers[0xf] = 1;
             }
         }
     }
@@ -196,6 +232,7 @@ impl Cpu {
             0x18 => self.sound_timer = self.registers[x],
             0x1e => self.index = self.index.wrapping_add(self.registers[x] as u16),
             0x29 => self.index = (self.registers[x] & 0x0f) as u16 * 5,
+            0x30 => self.index = large_font_address(self.registers[x] & 0x0f),
             0x33 => {
                 let value = self.registers[x];
                 self.memory.write(self.index, value / 100);
@@ -210,14 +247,18 @@ impl Cpu {
                         self.registers[register],
                     );
                 }
-                self.index = self.index.wrapping_add(x as u16 + 1);
             }
             0x65 => {
                 for register in 0..=x {
                     self.registers[register] =
                         self.memory.read(self.index.wrapping_add(register as u16));
                 }
-                self.index = self.index.wrapping_add(x as u16 + 1);
+            }
+            0x75 if x < self.rpl_flags.len() => {
+                self.rpl_flags[..=x].copy_from_slice(&self.registers[..=x]);
+            }
+            0x85 if x < self.rpl_flags.len() => {
+                self.registers[..=x].copy_from_slice(&self.rpl_flags[..=x]);
             }
             _ => {}
         }

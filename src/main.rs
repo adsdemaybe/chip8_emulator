@@ -2,7 +2,7 @@ mod cpu;
 mod display;
 mod memory;
 
-use cpu::Cpu;
+use cpu::{Cpu, StepResult};
 use display::Display;
 use std::env;
 use std::fs;
@@ -36,19 +36,24 @@ impl ApplicationHandler for Emulator {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(display) = self.display.as_mut() {
+                    display.resize_surface(size);
+                }
+            }
             WindowEvent::RedrawRequested => {
                 if let Some(display) = self.display.as_mut() {
                     display.render().expect("failed to render display");
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(key_code) = event.physical_key {
-                    if let Some(chip8_key) = chip8_key(key_code) {
-                        let mask = 1u16 << chip8_key;
-                        match event.state {
-                            ElementState::Pressed => self.pressed_keys |= mask,
-                            ElementState::Released => self.pressed_keys &= !mask,
-                        }
+                if let PhysicalKey::Code(key_code) = event.physical_key
+                    && let Some(chip8_key) = chip8_key(key_code)
+                {
+                    let mask = 1u16 << chip8_key;
+                    match event.state {
+                        ElementState::Pressed => self.pressed_keys |= mask,
+                        ElementState::Released => self.pressed_keys &= !mask,
                     }
                 }
             }
@@ -66,19 +71,16 @@ impl ApplicationHandler for Emulator {
 
         if now.duration_since(self.last_cpu_cycle) >= Duration::from_micros(1_400) {
             if let Some(display) = self.display.as_mut() {
-                self.cpu.step(display, self.pressed_keys);
+                if matches!(self.cpu.step(display, self.pressed_keys), StepResult::Exit) {
+                    event_loop.exit();
+                    return;
+                }
                 display.request_redraw();
             }
             self.last_cpu_cycle = now;
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_micros(500)));
-
-        if let Some(display) = &self.display {
-            if now.duration_since(self.last_cpu_cycle) >= Duration::from_micros(1_400) {
-                display.request_redraw();
-            }
-        }
     }
 }
 
