@@ -13,18 +13,26 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::WindowId;
 
+const CPU_INTERVAL: Duration = Duration::from_micros(1_000);
+const TIMER_INTERVAL: Duration = Duration::from_nanos(16_666_667);
+const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
+const MAX_CPU_STEPS_PER_UPDATE: usize = 20;
+
 struct Emulator {
     cpu: Cpu,
     display: Option<Display>,
     pressed_keys: u16,
     last_cpu_cycle: Instant,
     last_timer_tick: Instant,
+    last_redraw_request: Instant,
+    display_dirty: bool,
 }
 
 impl ApplicationHandler for Emulator {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.display.is_none() {
             self.display = Some(Display::new(event_loop, 64, 32));
+            self.display_dirty = true;
         }
     }
 
@@ -39,6 +47,7 @@ impl ApplicationHandler for Emulator {
             WindowEvent::Resized(size) => {
                 if let Some(display) = self.display.as_mut() {
                     display.resize_surface(size);
+                    self.display_dirty = true;
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -64,23 +73,45 @@ impl ApplicationHandler for Emulator {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
 
-        if now.duration_since(self.last_timer_tick) >= Duration::from_millis(16) {
+        while now.duration_since(self.last_timer_tick) >= TIMER_INTERVAL {
             self.cpu.tick_timers();
-            self.last_timer_tick = now;
+            self.last_timer_tick += TIMER_INTERVAL;
         }
 
-        if now.duration_since(self.last_cpu_cycle) >= Duration::from_micros(1_400) {
+        let mut cpu_steps = 0;
+        while now.duration_since(self.last_cpu_cycle) >= CPU_INTERVAL
+            && cpu_steps < MAX_CPU_STEPS_PER_UPDATE
+        {
             if let Some(display) = self.display.as_mut() {
-                if matches!(self.cpu.step(display, self.pressed_keys), StepResult::Exit) {
-                    event_loop.exit();
-                    return;
+                match self.cpu.step(display, self.pressed_keys) {
+                    StepResult::Continue => {}
+                    StepResult::DisplayChanged => self.display_dirty = true,
+                    StepResult::Exit => {
+                        event_loop.exit();
+                        return;
+                    }
                 }
-                display.request_redraw();
             }
+            self.last_cpu_cycle += CPU_INTERVAL;
+            cpu_steps += 1;
+        }
+
+        if cpu_steps == MAX_CPU_STEPS_PER_UPDATE {
             self.last_cpu_cycle = now;
         }
 
-        event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_micros(500)));
+        if self.display_dirty && now.duration_since(self.last_redraw_request) >= FRAME_INTERVAL {
+            if let Some(display) = &self.display {
+                display.request_redraw();
+            }
+            self.last_redraw_request = now;
+            self.display_dirty = false;
+        }
+
+        let next_cpu = self.last_cpu_cycle + CPU_INTERVAL;
+        let next_timer = self.last_timer_tick + TIMER_INTERVAL;
+        let next_wakeup = next_cpu.min(next_timer);
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next_wakeup));
     }
 }
 
@@ -123,6 +154,8 @@ fn main() {
         pressed_keys: 0,
         last_cpu_cycle: now,
         last_timer_tick: now,
+        last_redraw_request: now - FRAME_INTERVAL,
+        display_dirty: false,
     };
 
     event_loop

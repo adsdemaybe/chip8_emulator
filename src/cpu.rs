@@ -7,6 +7,7 @@ const HIGH_RESOLUTION: (u32, u32) = (128, 64);
 
 pub enum StepResult {
     Continue,
+    DisplayChanged,
     Exit,
 }
 
@@ -76,7 +77,10 @@ impl Cpu {
                 self.program_counter = nnn.wrapping_add(self.registers[0] as u16);
             }
             0xc000 => self.registers[x] = self.random_byte() & kk,
-            0xd000 => self.draw(display, x, y, n),
+            0xd000 => {
+                self.draw(display, x, y, n);
+                return StepResult::DisplayChanged;
+            }
             0xe000 => match opcode & 0x00ff {
                 0x9e => self.skip_if(self.key_is_pressed(pressed_keys, x)),
                 0xa1 => self.skip_if(!self.key_is_pressed(pressed_keys, x)),
@@ -91,18 +95,37 @@ impl Cpu {
 
     fn execute_0x(&mut self, opcode: u16, rows: u32, display: &mut Display) -> StepResult {
         match opcode {
-            0x00e0 => display.clear(),
-            0x00ee => self.ret(),
-            0x00fb => display.scroll_right(4),
-            0x00fc => display.scroll_left(4),
-            0x00fd => return StepResult::Exit,
-            0x00fe => display.set_resolution(LOW_RESOLUTION.0, LOW_RESOLUTION.1),
-            0x00ff => display.set_resolution(HIGH_RESOLUTION.0, HIGH_RESOLUTION.1),
-            _ if opcode & 0xfff0 == 0x00c0 => display.scroll_down(rows),
-            _ => {}
+            0x00e0 => {
+                display.clear();
+                StepResult::DisplayChanged
+            }
+            0x00ee => {
+                self.ret();
+                StepResult::Continue
+            }
+            0x00fb => {
+                display.scroll_right(4);
+                StepResult::DisplayChanged
+            }
+            0x00fc => {
+                display.scroll_left(4);
+                StepResult::DisplayChanged
+            }
+            0x00fd => StepResult::Exit,
+            0x00fe => {
+                display.set_resolution(LOW_RESOLUTION.0, LOW_RESOLUTION.1);
+                StepResult::DisplayChanged
+            }
+            0x00ff => {
+                display.set_resolution(HIGH_RESOLUTION.0, HIGH_RESOLUTION.1);
+                StepResult::DisplayChanged
+            }
+            _ if opcode & 0xfff0 == 0x00c0 => {
+                display.scroll_down(rows);
+                StepResult::DisplayChanged
+            }
+            _ => StepResult::Continue,
         }
-
-        StepResult::Continue
     }
 
     fn fetch(&mut self) -> u16 {
