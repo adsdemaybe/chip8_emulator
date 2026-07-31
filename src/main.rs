@@ -13,7 +13,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::WindowId;
 
-const CPU_INTERVAL: Duration = Duration::from_micros(1_000);
+const CPU_INTERVAL: Duration = Duration::from_micros(500);
 const TIMER_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const MAX_CPU_STEPS_PER_UPDATE: usize = 20;
